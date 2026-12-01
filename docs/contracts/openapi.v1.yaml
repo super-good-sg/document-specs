@@ -4,9 +4,12 @@ info:
   version: "1.0.0"
   description: >
     SIE-25 (2.2): v1 contract for orders, contacts, catalog, media upload and
-    jobs. See docs/business-doc.md for product context. Out of scope for this
-    version: receipts (SIE-46), VAT invoicing (SIE-96), and deep job retry /
-    dead-letter semantics (SIE-27 extends the Job shape here).
+    jobs. SIE-27 (2.4) completes the async job contract: submission/polling
+    for voice and multi-document scans, typed results, terminal errors and
+    retry semantics on the Job shape. See docs/business-doc.md for product
+    context. Out of scope for this version: receipts (SIE-46), VAT invoicing
+    (SIE-96), and the retry/queue/worker implementation itself (SIE-27 only
+    contracts what a polling client observes).
 
     Every resource is scoped to the authenticated user: "Nothing is shared
     between users" (business-doc.md). The server derives the owning user from
@@ -327,6 +330,34 @@ paths:
                 type: array
                 minItems: 1
                 items: { $ref: '#/components/schemas/Job' }
+              examples:
+                singleVoiceJob:
+                  summary: A voice recording returns exactly one job
+                  value:
+                    - id: 8f14e45f-ceea-4b7d-9de5-2b6d0f4fa3a0
+                      type: order-extraction
+                      status: pending
+                      attempt: 1
+                      maxAttempts: 3
+                      createdAt: '2026-11-30T03:00:00Z'
+                      updatedAt: '2026-11-30T03:00:00Z'
+                twoDocumentScan:
+                  summary: A scan of two receipts returns two independently-pollable jobs
+                  value:
+                    - id: 1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed
+                      type: order-extraction
+                      status: pending
+                      attempt: 1
+                      maxAttempts: 3
+                      createdAt: '2026-11-30T03:00:00Z'
+                      updatedAt: '2026-11-30T03:00:00Z'
+                    - id: 2c1f6f0a-5e52-4a9a-9c2e-6b6a2e1b2f10
+                      type: order-extraction
+                      status: pending
+                      attempt: 1
+                      maxAttempts: 3
+                      createdAt: '2026-11-30T03:00:00Z'
+                      updatedAt: '2026-11-30T03:00:00Z'
         '400': { $ref: '#/components/responses/BadRequest' }
 
   /jobs/{id}:
@@ -339,14 +370,97 @@ paths:
       description: >
         `result` is present only when `status` is `succeeded`, and matches
         order-schema.v1.json or product-schema.v1.json depending on `type`.
-        `error` is present only when `status` is `failed`. SIE-27 extends this
-        shape with retry/dead-letter detail; this is the v1 baseline.
+        `error` is present only when `status` is `failed`. Each job returned
+        by `POST /media` (including every job from a multi-document scan) is
+        polled independently via its own `id`; one job's status has no effect
+        on any other job's status. SIE-27 (this version): `pending` and
+        `processing` are non-terminal (keep polling); `succeeded` and `failed`
+        are terminal. Retries happen under the same job id -- see `attempt`,
+        `maxAttempts` and `error.retryable` on the Job schema; there is no
+        separate retry endpoint, and retry/queue/provider execution itself is
+        out of scope for this contract.
       responses:
         '200':
           description: The job.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Job' }
+              examples:
+                processing:
+                  summary: Still running -- keep polling
+                  value:
+                    id: 8f14e45f-ceea-4b7d-9de5-2b6d0f4fa3a0
+                    type: order-extraction
+                    status: processing
+                    attempt: 2
+                    maxAttempts: 3
+                    createdAt: '2026-11-30T03:00:00Z'
+                    updatedAt: '2026-11-30T03:00:05Z'
+                succeededOrderStillPending:
+                  summary: Terminal success -- the extracted order still requires user confirmation
+                  value:
+                    id: 1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed
+                    type: order-extraction
+                    status: succeeded
+                    attempt: 1
+                    maxAttempts: 3
+                    result:
+                      schemaVersion: 1
+                      id: 6b0b2f0a-9f3a-4b8a-9d0a-2f6b0b2f0a9f
+                      direction: sale
+                      status: pending
+                      contact: { contactId: null, name: 'Khách lẻ' }
+                      items:
+                        - catalogItemId: null
+                          name: Gạo ST25
+                          qty: 10
+                          unit: kg
+                          price: 25000
+                          taxRate: 0.08
+                          taxAmount: 20000
+                          lineTotal: 270000
+                      currency: VND
+                      subtotal: 250000
+                      taxTotal: 20000
+                      total: 270000
+                      sourceLanguage: vi
+                      createdAt: '2026-11-30T03:00:05Z'
+                      updatedAt: '2026-11-30T03:00:05Z'
+                      confirmedAt: null
+                    createdAt: '2026-11-30T03:00:00Z'
+                    updatedAt: '2026-11-30T03:00:05Z'
+                failedAfterRetries:
+                  summary: Terminal failure after the server retried a transient extraction error
+                  value:
+                    id: 2c1f6f0a-5e52-4a9a-9c2e-6b6a2e1b2f10
+                    type: order-extraction
+                    status: failed
+                    attempt: 3
+                    maxAttempts: 3
+                    error:
+                      type: about:blank
+                      title: Extraction provider timed out
+                      status: 503
+                      detail: The extraction provider did not respond after 3 attempts.
+                      retryable: true
+                    createdAt: '2026-11-30T03:00:00Z'
+                    updatedAt: '2026-11-30T03:00:09Z'
+                failedNonRetryable:
+                  summary: Terminal failure on the first attempt -- retrying would not help
+                  value:
+                    id: 3d2a7a1b-6f63-4c1a-8a2b-7c3d2a1b6f63
+                    type: order-extraction
+                    status: failed
+                    attempt: 1
+                    maxAttempts: 1
+                    error:
+                      type: about:blank
+                      title: Unsupported file type
+                      status: 422
+                      detail: Only JPEG, PNG and common audio formats are supported.
+                      retryable: false
+                    createdAt: '2026-11-30T03:00:00Z'
+                    updatedAt: '2026-11-30T03:00:00Z'
         '404': { $ref: '#/components/responses/NotFound' }
 
 components:
@@ -545,13 +659,33 @@ components:
     Job:
       type: object
       description: >
-        allOf below enforces two rules a bare oneOf cannot: result's shape
+        allOf below enforces three rules a bare oneOf cannot: result's shape
         must match `type` (not just structurally validate against either
-        branch), and result/error are required exactly when status says so.
+        branch), result/error are required exactly when status says so, and a
+        succeeded order-extraction's result is always a pending order (SIE-27:
+        extraction never produces an already-confirmed order). `pending` and
+        `processing` are non-terminal; `succeeded` and `failed` are terminal.
+        Retries (SIE-27) reuse this same job id and never mint a new one:
+        `attempt` increments while `status` stays `processing`, and a
+        `failed` job's `attempt` equals `maxAttempts` whether it failed fast
+        (both 1, non-retryable) or exhausted retries (`error.retryable: true`).
+        The retry mechanism itself (backoff, provider error classification) is
+        implementation, not part of this contract.
       properties:
         id: { type: string, format: uuid }
         type: { type: string, enum: [order-extraction, product-extraction] }
         status: { type: string, enum: [pending, processing, succeeded, failed] }
+        attempt:
+          type: integer
+          minimum: 1
+          description: 1-based number of the current (non-terminal) or final (terminal) attempt.
+        maxAttempts:
+          type: integer
+          minimum: 1
+          description: >
+            Attempts allowed before a retryable failure becomes terminal.
+            A non-retryable failure reaches `failed` with `attempt` ==
+            `maxAttempts` == 1 (no retry was attempted).
         result:
           description: Present only when status is succeeded; shape matches `type` (see allOf).
           oneOf:
@@ -559,10 +693,10 @@ components:
             - { $ref: './product-schema.v1.json' }
         error:
           description: Present only when status is failed.
-          $ref: '#/components/schemas/Problem'
+          $ref: '#/components/schemas/JobError'
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
-      required: [id, type, status, createdAt, updatedAt]
+      required: [id, type, status, attempt, maxAttempts, createdAt, updatedAt]
       additionalProperties: false
       allOf:
         - if: { properties: { type: { const: order-extraction } } }
@@ -573,3 +707,33 @@ components:
           then: { required: [result] }
         - if: { properties: { status: { const: failed } } }
           then: { required: [error] }
+        - if:
+            properties: { type: { const: order-extraction }, status: { const: succeeded } }
+            required: [type, status]
+          then:
+            properties:
+              result:
+                type: object
+                description: An extracted order is always pending -- SIE-27 (business-doc.md's "nothing is confirmed without the user's confirmation").
+                properties: { status: { const: pending } }
+                required: [status]
+
+    JobError:
+      description: >
+        Job-specific failure detail (SIE-27). Extends the generic Problem
+        with whether the server already retried before giving up, so a
+        client can tell "retried and still failed" (transient, e.g. the
+        extraction provider timed out or rate-limited) from "this input
+        cannot succeed as-is" (e.g. unsupported file type, corrupt upload)
+        without a separate retry-status field.
+      allOf:
+        - { $ref: '#/components/schemas/Problem' }
+        - type: object
+          properties:
+            retryable:
+              type: boolean
+              description: >
+                true: the server retried this job up to `maxAttempts` and it
+                still failed. false: the server failed fast on the first
+                attempt because retrying would not help.
+          required: [retryable]
