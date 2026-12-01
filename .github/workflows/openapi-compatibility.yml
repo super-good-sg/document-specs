@@ -1,0 +1,52 @@
+name: OpenAPI compatibility
+
+# SIE-28: lint docs/contracts/openapi.v1.yaml and fail the PR on a breaking
+# change to it or its referenced schema files, compared against the PR base.
+# Breaking-change detection is the pinned, checksum-verified oasdiff release
+# (approved by Sieu over a hand-rolled comparator) -- see
+# docs/patterns/openapi-compat-oasdiff.md.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'docs/contracts/**'
+
+permissions:
+  contents: read
+
+jobs:
+  openapi-compatibility:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - name: Lint contract
+        run: npm run lint:openapi
+      - name: Install pinned oasdiff (checksum-verified)
+        env:
+          OASDIFF_VERSION: '1.41.0'
+          # Pinned to the linux_amd64 release asset's published SHA-256, cross-checked
+          # independently against both the GitHub API asset digest and the maintainer's
+          # own checksums.txt for this tag (github.com/oasdiff/oasdiff/releases/tag/v1.41.0).
+          OASDIFF_SHA256: '96365453163118e6503eb71742643d9ee67f91aedbaadd1a1ce9c6213e3b71c7'
+        run: |
+          set -euo pipefail
+          archive="oasdiff_${OASDIFF_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$archive" \
+            "https://github.com/oasdiff/oasdiff/releases/download/v${OASDIFF_VERSION}/${archive}"
+          echo "${OASDIFF_SHA256}  ${archive}" | sha256sum -c -
+          install_dir="$RUNNER_TEMP/oasdiff-bin"
+          mkdir -p "$install_dir"
+          tar -xzf "$archive" -C "$install_dir" oasdiff
+          rm "$archive"
+          echo "$install_dir" >> "$GITHUB_PATH"
+      - name: Breaking-change check vs base
+        run: npm run check:openapi-compat -- --base "${{ github.event.pull_request.base.sha }}"
