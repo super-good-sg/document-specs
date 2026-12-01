@@ -10,7 +10,8 @@
     "prepare": "husky",
     "test": "node --test commitlint/*.test.js scripts/*.test.mjs",
     "drift-report": "node scripts/drift-report.mjs",
-    "lint:openapi": "redocly lint docs/contracts/openapi.v1.yaml"
+    "lint:openapi": "node scripts/check-local-refs.mjs docs/contracts/openapi.v1.yaml && redocly lint docs/contracts/openapi.v1.yaml",
+    "check:openapi-compat": "bash scripts/openapi-compat-check.sh"
   },
   "devDependencies": {
     "@commitlint/config-conventional": "^21.2.3",
